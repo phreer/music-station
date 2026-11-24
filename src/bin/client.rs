@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use rodio::{Decoder, OutputStream, Sink};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::time::Duration;
 
@@ -12,9 +13,25 @@ struct Track {
     title: Option<String>,
     artist: Option<String>,
     album: Option<String>,
+    #[serde(default)]
+    album_artist: Option<String>,
+    #[serde(default)]
+    genre: Option<String>,
+    #[serde(default)]
+    year: Option<String>,
+    #[serde(default)]
+    track_number: Option<String>,
+    #[serde(default)]
+    disc_number: Option<String>,
+    #[serde(default)]
+    composer: Option<String>,
     duration_secs: Option<u64>,
     file_size: u64,
     play_count: u64,
+    #[serde(default)]
+    has_cover: bool,
+    #[serde(default)]
+    has_lyrics: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,8 +96,16 @@ enum Command {
 
 #[derive(Parser)]
 enum PlaylistCommand {
-    /// List all playlists
-    List,
+    /// List all playlists, or the tracks of one playlist when an ID is given
+    #[command(after_help = LIST_FORMAT_HELP)]
+    List {
+        /// Playlist ID; omit to list all playlists
+        id: Option<String>,
+        /// Output template using {{.Field}} placeholders (one line per entry).
+        /// Defaults to "{{.Title}}\t{{.Artist}}\t{{.Album}}" for tracks
+        #[arg(short, long)]
+        format: Option<String>,
+    },
     /// Create a new playlist
     Create {
         /// Playlist name
@@ -89,7 +114,7 @@ enum PlaylistCommand {
         #[arg(short, long)]
         description: Option<String>,
     },
-    /// Show playlist details
+    /// Show playlist metadata
     Info {
         /// Playlist ID
         id: String,
@@ -145,6 +170,179 @@ enum FavoriteCommand {
         /// Artist name
         name: String,
     },
+}
+
+const DEFAULT_TRACK_FORMAT: &str = "{{.Title}}\\t{{.Artist}}\\t{{.Album}}";
+
+const LIST_FORMAT_HELP: &str = "\
+Format fields (case-insensitive, e.g. {{.FullPath}} {{.Title}}):
+  Tracks (list <id>):  Index ID Path FullPath FileName Title Artist Album AlbumArtist
+                       Genre Year TrackNumber DiscNumber Composer Duration DurationSecs
+                       FileSize PlayCount HasCover HasLyrics
+  Playlists (list):    Index ID Name Description Tracks CreatedAt UpdatedAt
+Index is 1-based. Escapes \\n, \\t and \\\\ are supported in the template.";
+
+const TRACK_FIELDS: &[&str] = &[
+    "index",
+    "id",
+    "path",
+    "fullpath",
+    "filename",
+    "title",
+    "artist",
+    "album",
+    "albumartist",
+    "genre",
+    "year",
+    "tracknumber",
+    "discnumber",
+    "composer",
+    "duration",
+    "durationsecs",
+    "filesize",
+    "playcount",
+    "hascover",
+    "haslyrics",
+];
+
+const PLAYLIST_FIELDS: &[&str] = &[
+    "index",
+    "id",
+    "name",
+    "description",
+    "tracks",
+    "createdat",
+    "updatedat",
+];
+
+#[derive(Debug)]
+enum Segment {
+    Text(String),
+    Field(String),
+}
+
+/// Go-template-like output format: literal text with `{{.Field}}` placeholders.
+#[derive(Debug)]
+struct Template {
+    segments: Vec<Segment>,
+}
+
+impl Template {
+    /// Parses `format`, validating placeholders against `known` (lowercase names).
+    /// Placeholder names are case-insensitive and ignore `_`.
+    fn parse(format: &str, known: &[&str]) -> Result<Self> {
+        let mut segments = Vec::new();
+        let mut rest = format;
+        while let Some(start) = rest.find("{{") {
+            if start > 0 {
+                segments.push(Segment::Text(unescape(&rest[..start])));
+            }
+            let after = &rest[start + 2..];
+            let end = after
+                .find("}}")
+                .with_context(|| format!("Unclosed '{{{{' in format: {}", format))?;
+            let raw = after[..end].trim();
+            let name = raw
+                .strip_prefix('.')
+                .with_context(|| format!("Placeholder '{{{{{}}}}}' must start with '.'", raw))?
+                .to_lowercase()
+                .replace('_', "");
+            if !known.contains(&name.as_str()) {
+                anyhow::bail!(
+                    "Unknown field '{}'. Available fields: {}",
+                    raw,
+                    known.join(", ")
+                );
+            }
+            segments.push(Segment::Field(name));
+            rest = &after[end + 2..];
+        }
+        if !rest.is_empty() {
+            segments.push(Segment::Text(unescape(rest)));
+        }
+        Ok(Self { segments })
+    }
+
+    fn render(&self, field: impl Fn(&str) -> String) -> String {
+        self.segments
+            .iter()
+            .map(|seg| match seg {
+                Segment::Text(text) => text.clone(),
+                Segment::Field(name) => field(name),
+            })
+            .collect()
+    }
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn track_field(track: &Track, index: usize, field: &str) -> String {
+    let opt = |v: &Option<String>| v.clone().unwrap_or_default();
+    match field {
+        "index" => (index + 1).to_string(),
+        "id" => track.id.clone(),
+        "path" | "fullpath" => track.path.display().to_string(),
+        "filename" => track
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        "title" => opt(&track.title),
+        "artist" => opt(&track.artist),
+        "album" => opt(&track.album),
+        "albumartist" => opt(&track.album_artist),
+        "genre" => opt(&track.genre),
+        "year" => opt(&track.year),
+        "tracknumber" => opt(&track.track_number),
+        "discnumber" => opt(&track.disc_number),
+        "composer" => opt(&track.composer),
+        "duration" => track
+            .duration_secs
+            .map(|d| format!("{:02}:{:02}", d / 60, d % 60))
+            .unwrap_or_default(),
+        "durationsecs" => track
+            .duration_secs
+            .map(|d| d.to_string())
+            .unwrap_or_default(),
+        "filesize" => track.file_size.to_string(),
+        "playcount" => track.play_count.to_string(),
+        "hascover" => track.has_cover.to_string(),
+        "haslyrics" => track.has_lyrics.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn playlist_field(playlist: &Playlist, index: usize, field: &str) -> String {
+    match field {
+        "index" => (index + 1).to_string(),
+        "id" => playlist.id.clone(),
+        "name" => playlist.name.clone(),
+        "description" => playlist.description.clone().unwrap_or_default(),
+        "tracks" => playlist.tracks.len().to_string(),
+        "createdat" => playlist.created_at.clone(),
+        "updatedat" => playlist.updated_at.clone(),
+        _ => String::new(),
+    }
 }
 
 #[tokio::main]
@@ -397,7 +595,10 @@ async fn play_all_tracks(server: &str) -> Result<()> {
 
 async fn handle_playlist_command(server: &str, cmd: PlaylistCommand) -> Result<()> {
     match cmd {
-        PlaylistCommand::List => list_playlists(server).await,
+        PlaylistCommand::List { id, format } => match id {
+            Some(id) => list_playlist_tracks(server, &id, format.as_deref()).await,
+            None => list_playlists(server, format.as_deref()).await,
+        },
         PlaylistCommand::Create { name, description } => {
             create_playlist(server, name, description).await
         }
@@ -420,7 +621,7 @@ async fn handle_playlist_command(server: &str, cmd: PlaylistCommand) -> Result<(
     }
 }
 
-async fn list_playlists(server: &str) -> Result<()> {
+async fn list_playlists(server: &str, format: Option<&str>) -> Result<()> {
     let url = format!("{}/playlists", server);
     let response = reqwest::get(&url)
         .await
@@ -431,6 +632,14 @@ async fn list_playlists(server: &str) -> Result<()> {
     }
 
     let playlists: Vec<Playlist> = response.json().await.context("Failed to parse response")?;
+
+    if let Some(format) = format {
+        let template = Template::parse(format, PLAYLIST_FIELDS)?;
+        for (idx, playlist) in playlists.iter().enumerate() {
+            println!("{}", template.render(|f| playlist_field(playlist, idx, f)));
+        }
+        return Ok(());
+    }
 
     if playlists.is_empty() {
         println!("No playlists found.");
@@ -484,6 +693,42 @@ async fn create_playlist(server: &str, name: String, description: Option<String>
     Ok(())
 }
 
+async fn list_playlist_tracks(server: &str, id: &str, format: Option<&str>) -> Result<()> {
+    let template = Template::parse(format.unwrap_or(DEFAULT_TRACK_FORMAT), TRACK_FIELDS)?;
+
+    let response = reqwest::get(format!("{}/playlists/{}", server, id))
+        .await
+        .context("Failed to connect to server")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        anyhow::bail!("Playlist not found");
+    }
+    if !response.status().is_success() {
+        anyhow::bail!("Server returned error: {}", response.status());
+    }
+    let playlist: Playlist = response.json().await.context("Failed to parse response")?;
+    if playlist.tracks.is_empty() {
+        return Ok(());
+    }
+
+    let response = reqwest::get(format!("{}/tracks", server))
+        .await
+        .context("Failed to connect to server")?;
+    if !response.status().is_success() {
+        anyhow::bail!("Server returned error: {}", response.status());
+    }
+    let tracks: Vec<Track> = response.json().await.context("Failed to parse response")?;
+    let by_id: HashMap<&str, &Track> = tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+
+    for (idx, track_id) in playlist.tracks.iter().enumerate() {
+        match by_id.get(track_id.as_str()) {
+            Some(track) => println!("{}", template.render(|f| track_field(track, idx, f))),
+            None => eprintln!("warning: track {} not found in library", track_id),
+        }
+    }
+
+    Ok(())
+}
+
 async fn show_playlist_info(server: &str, id: &str) -> Result<()> {
     let url = format!("{}/playlists/{}", server, id);
     let response = reqwest::get(&url)
@@ -510,27 +755,6 @@ async fn show_playlist_info(server: &str, id: &str) -> Result<()> {
     println!("Created:     {}", playlist.created_at);
     println!("Updated:     {}", playlist.updated_at);
     println!("Tracks:      {}", playlist.tracks.len());
-
-    if !playlist.tracks.is_empty() {
-        println!("\nTracks:");
-        for (idx, track_id) in playlist.tracks.iter().enumerate() {
-            // Try to fetch track info
-            let track_url = format!("{}/tracks/{}", server, track_id);
-            match reqwest::get(&track_url).await {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(track) = resp.json::<Track>().await {
-                        let title = track.title.as_deref().unwrap_or("Unknown");
-                        let artist = track.artist.as_deref().unwrap_or("Unknown");
-                        println!("  {}. {} - {}", idx + 1, artist, title);
-                    } else {
-                        println!("  {}. {} (details unavailable)", idx + 1, track_id);
-                    }
-                }
-                _ => println!("  {}. {} (not found)", idx + 1, track_id),
-            }
-        }
-
-    }
 
     Ok(())
 }
@@ -889,4 +1113,55 @@ async fn play_playlist(server: &str, id: &str) -> Result<()> {
     println!("\n✓ Playback finished");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track() -> Track {
+        Track {
+            id: "abc".into(),
+            path: "/music/a/song.flac".into(),
+            title: Some("Song".into()),
+            artist: None,
+            album: Some("Album".into()),
+            album_artist: None,
+            genre: None,
+            year: None,
+            track_number: None,
+            disc_number: None,
+            composer: None,
+            duration_secs: Some(125),
+            file_size: 1,
+            play_count: 3,
+            has_cover: false,
+            has_lyrics: true,
+        }
+    }
+
+    #[test]
+    fn template_renders_fields_case_insensitively() {
+        let t = Template::parse("{{.FullPath}} {{ .title }}|{{.Duration}}\\t{{.file_name}}", TRACK_FIELDS)
+            .unwrap();
+        let out = t.render(|f| track_field(&sample_track(), 0, f));
+        assert_eq!(out, "/music/a/song.flac Song|02:05\tsong.flac");
+    }
+
+    #[test]
+    fn default_track_format_is_tab_separated() {
+        let t = Template::parse(DEFAULT_TRACK_FORMAT, TRACK_FIELDS).unwrap();
+        assert_eq!(
+            t.render(|f| track_field(&sample_track(), 0, f)),
+            "Song\t\tAlbum"
+        );
+    }
+
+    #[test]
+    fn template_rejects_bad_input() {
+        let err = Template::parse("{{.Tititle}}", TRACK_FIELDS).unwrap_err();
+        assert!(err.to_string().contains("Unknown field"));
+        assert!(Template::parse("{{.Title", TRACK_FIELDS).is_err());
+        assert!(Template::parse("{{Title}}", TRACK_FIELDS).is_err());
+    }
 }

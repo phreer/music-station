@@ -56,6 +56,18 @@ cargo run --bin music-client -- play <track-id>
 
 # Play all tracks in the library
 cargo run --bin music-client -- play-all
+
+# Show playlist metadata
+cargo run --bin music-client -- playlist info <playlist-id>
+
+# List all playlists
+cargo run --bin music-client -- playlist list
+
+# List the tracks of a playlist (default format: title, artist, album separated by tabs)
+cargo run --bin music-client -- playlist list <playlist-id>
+
+# Custom output format; run `playlist list --help` for the available fields
+cargo run --bin music-client -- playlist list <playlist-id> --format="{{.FullPath}} {{.Title}}"
 ```
 
 ### Using gtk client
