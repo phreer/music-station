@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -234,6 +234,30 @@ impl MusicLibrary {
             .iter()
             .find(|t| t.id == id)
             .cloned()
+    }
+
+    /// IDs among `ids` that are no longer in the library or whose file is gone from disk
+    pub async fn find_missing_track_ids(&self, ids: &[String]) -> HashSet<String> {
+        let paths: HashMap<String, PathBuf> = {
+            let tracks = self.tracks.read().await;
+            tracks
+                .iter()
+                .map(|t| (t.id.clone(), t.path.clone()))
+                .collect()
+        };
+
+        let mut missing = HashSet::new();
+        for id in ids {
+            let exists = match paths.get(id) {
+                // Treat I/O errors as present so a transient failure doesn't hide tracks
+                Some(path) => tokio::fs::try_exists(path).await.unwrap_or(true),
+                None => false,
+            };
+            if !exists {
+                missing.insert(id.clone());
+            }
+        }
+        missing
     }
 
     /// Get the library path

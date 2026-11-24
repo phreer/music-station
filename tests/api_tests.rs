@@ -248,6 +248,58 @@ async fn playlist_crud_flow() {
 // ---- Lyrics CRUD ----
 
 #[tokio::test]
+async fn playlist_hides_missing_tracks_without_deleting_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join(".music-station");
+    tokio::fs::create_dir_all(&base).await.unwrap();
+
+    let playlist_db = music_station::playlist::PlaylistDatabase::new(&base.join("playlists.db"))
+        .await
+        .unwrap();
+    let playlist = playlist_db
+        .create_playlist(music_station::playlist::PlaylistCreate {
+            name: "Ghosts".into(),
+            description: None,
+        })
+        .await
+        .unwrap();
+    playlist_db
+        .add_track_to_playlist(&playlist.id, "ghost-1")
+        .await
+        .unwrap();
+
+    let router = create_router(
+        MusicLibrary::new(dir.path().to_path_buf()),
+        LyricDatabase::new(base.join("lyrics.db")).await.unwrap(),
+        playlist_db.clone(),
+        StatsDatabase::new(&base.join("stats.db")).await.unwrap(),
+        FavoritesDatabase::new(&base.join("favorites.db")).await.unwrap(),
+    );
+
+    let req = Request::get(&format!("/playlists/{}", playlist.id))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (status, json) = send_json(router.clone(), req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["tracks"], serde_json::json!([]));
+
+    let req = Request::get("/playlists").body(axum::body::Body::empty()).unwrap();
+    let (_, json) = send_json(router.clone(), req).await;
+    assert_eq!(json[0]["tracks"], serde_json::json!([]));
+
+    // A full replacement from a client must keep the hidden track stored
+    let req = Request::put(&format!("/playlists/{}", playlist.id))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(r#"{"tracks":["ghost-2"]}"#))
+        .unwrap();
+    let (status, _) = send(router, req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let stored = playlist_db.get_playlist(&playlist.id).await.unwrap().unwrap();
+    assert_eq!(stored.tracks, vec!["ghost-2", "ghost-1"]);
+}
+
+#[tokio::test]
 async fn lyrics_crud_requires_track_in_library() {
     let (app, _dir) = setup().await;
 

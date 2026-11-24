@@ -6,6 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use std::collections::HashSet;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
@@ -882,14 +883,39 @@ async fn fetch_lyrics_from_provider(
 
 // ========== PLAYLIST ENDPOINTS ==========
 
+/// Hide tracks that are gone from the library or disk. Stored playlist rows are left
+/// untouched, so tracks reappear if their files come back.
+async fn hide_missing_tracks(library: &MusicLibrary, playlists: &mut [Playlist]) {
+    // With the library root unavailable (e.g. unmounted drive) every file looks missing
+    if !library.library_path().exists() {
+        return;
+    }
+
+    let ids: Vec<String> = playlists
+        .iter()
+        .flat_map(|p| p.tracks.iter().cloned())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let missing = library.find_missing_track_ids(&ids).await;
+    if missing.is_empty() {
+        return;
+    }
+
+    for playlist in playlists {
+        playlist.tracks.retain(|id| !missing.contains(id));
+    }
+}
+
 /// List all playlists
 async fn list_playlists(State(state): State<AppState>) -> Result<Json<Vec<Playlist>>, StatusCode> {
     tracing::debug!("Fetching all playlists");
 
-    let playlists = state.playlist_db.get_playlists().await.map_err(|e| {
+    let mut playlists = state.playlist_db.get_playlists().await.map_err(|e| {
         tracing::error!("Error fetching playlists: {}", e);
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    hide_missing_tracks(&state.library, &mut playlists).await;
 
     tracing::debug!("Returning {} playlists", playlists.len());
     Ok(Json(playlists))
@@ -902,7 +928,7 @@ async fn get_playlist(
 ) -> Result<Json<Playlist>, StatusCode> {
     tracing::debug!("Fetching playlist: {}", id);
 
-    let playlist = state
+    let mut playlist = state
         .playlist_db
         .get_playlist(&id)
         .await
@@ -914,6 +940,7 @@ async fn get_playlist(
             tracing::debug!("Playlist {} not found", id);
             StatusCode::NOT_FOUND
         })?;
+    hide_missing_tracks(&state.library, std::slice::from_mut(&mut playlist)).await;
 
     tracing::debug!(
         "Playlist {} found with {} tracks",
@@ -947,11 +974,33 @@ async fn create_playlist(
 async fn update_playlist(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(update): Json<PlaylistUpdate>,
+    Json(mut update): Json<PlaylistUpdate>,
 ) -> Result<Json<Playlist>, StatusCode> {
     tracing::debug!("Updating playlist: {}", id);
 
-    let playlist = state
+    // Clients only see available tracks, so a full replacement must not drop hidden ones
+    if let Some(new_tracks) = update.tracks.as_mut() {
+        let stored = state
+            .playlist_db
+            .get_playlist(&id)
+            .await
+            .map_err(|e| {
+                tracing::error!("Error fetching playlist {}: {}", id, e);
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let mut filtered = [stored.clone()];
+        hide_missing_tracks(&state.library, &mut filtered).await;
+        let hidden = stored
+            .tracks
+            .iter()
+            .filter(|t| !filtered[0].tracks.contains(t) && !new_tracks.contains(t))
+            .cloned()
+            .collect::<Vec<_>>();
+        new_tracks.extend(hidden);
+    }
+
+    let mut playlist = state
         .playlist_db
         .update_playlist(&id, update)
         .await
@@ -963,6 +1012,8 @@ async fn update_playlist(
             tracing::debug!("Playlist {} not found", id);
             StatusCode::NOT_FOUND
         })?;
+
+    hide_missing_tracks(&state.library, std::slice::from_mut(&mut playlist)).await;
 
     tracing::debug!("Successfully updated playlist: {}", id);
     Ok(Json(playlist))
@@ -1002,7 +1053,7 @@ async fn add_track_to_playlist(
         StatusCode::NOT_FOUND
     })?;
 
-    let playlist = state
+    let mut playlist = state
         .playlist_db
         .add_track_to_playlist(&playlist_id, &track_id)
         .await
@@ -1014,6 +1065,8 @@ async fn add_track_to_playlist(
             tracing::debug!("Playlist {} not found", playlist_id);
             StatusCode::NOT_FOUND
         })?;
+
+    hide_missing_tracks(&state.library, std::slice::from_mut(&mut playlist)).await;
 
     tracing::debug!(
         "Successfully added track {} to playlist {}",
@@ -1030,7 +1083,7 @@ async fn remove_track_from_playlist(
 ) -> Result<Json<Playlist>, StatusCode> {
     tracing::debug!("Removing track {} from playlist {}", track_id, playlist_id);
 
-    let playlist = state
+    let mut playlist = state
         .playlist_db
         .remove_track_from_playlist(&playlist_id, &track_id)
         .await
@@ -1042,6 +1095,8 @@ async fn remove_track_from_playlist(
             tracing::debug!("Playlist {} or track {} not found", playlist_id, track_id);
             StatusCode::NOT_FOUND
         })?;
+
+    hide_missing_tracks(&state.library, std::slice::from_mut(&mut playlist)).await;
 
     tracing::debug!(
         "Successfully removed track {} from playlist {}",
