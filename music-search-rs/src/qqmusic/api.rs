@@ -10,6 +10,10 @@ use serde_json::json;
 use std::collections::HashMap;
 use tracing::{debug, error, info, instrument, warn};
 
+const SEARCH_MAX_ATTEMPTS: u32 = 3;
+const SEARCH_TRANSIENT_CODE: i32 = 2001;
+const SEARCH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub struct QQMusicApi {
     client: Client,
     cookie: Option<String>,
@@ -54,24 +58,34 @@ impl QQMusicApi {
             }
         });
 
-        let response = self.send_json_post("https://u.y.qq.com/cgi-bin/musicu.fcg", &data).await?;
-        debug!("Received response, length: {} bytes", response.len());
-        
-        let result: MusicFcgApiResult = serde_json::from_str(&response)
-            .map_err(|e| {
-                error!("Failed to parse search response: {}", e);
-                e
-            })?;
+        for attempt in 1..=SEARCH_MAX_ATTEMPTS {
+            let response = self.send_json_post("https://u.y.qq.com/cgi-bin/musicu.fcg", &data).await?;
+            debug!("Received response, length: {} bytes", response.len());
 
-        if result.code == 0 && result.req_1.code == 0 && result.req_1.data.code == 0 {
-            let vo = result.req_1.data.body.convert(search_type);
-            info!("Search successful, found {} songs, {} albums, {} playlists", 
-                vo.song_vos.len(), vo.album_vos.len(), vo.playlist_vos.len());
-            return Ok(ResultVo::success(vo));
+            let result: MusicFcgApiResult = serde_json::from_str(&response)
+                .map_err(|e| {
+                    error!("Failed to parse search response: {}", e);
+                    e
+                })?;
+
+            if result.code == 0 && result.req_1.code == 0 && result.req_1.data.code == 0 {
+                let vo = result.req_1.data.body.convert(search_type);
+                info!("Search successful, found {} songs, {} albums, {} playlists",
+                    vo.song_vos.len(), vo.album_vos.len(), vo.playlist_vos.len());
+                return Ok(ResultVo::success(vo));
+            }
+
+            warn!("Search failed with codes: result={}, req_1={}, data={}",
+                result.code, result.req_1.code, result.req_1.data.code);
+
+            // The search endpoint intermittently answers 2001 and succeeds on a later try.
+            // Retries are kept few and spaced out to avoid hammering the service.
+            if result.req_1.code != SEARCH_TRANSIENT_CODE || attempt == SEARCH_MAX_ATTEMPTS {
+                break;
+            }
+            tokio::time::sleep(SEARCH_RETRY_DELAY).await;
         }
 
-        warn!("Search failed with codes: result={}, req_1={}, data={}", 
-            result.code, result.req_1.code, result.req_1.data.code);
         Ok(ResultVo::failure(error_msg::NETWORK_ERROR.to_string()))
     }
 
@@ -187,82 +201,16 @@ impl QQMusicApi {
         response = response.replace("<!--", "").replace("-->", "");
         debug!("After removing comments, length: {} bytes", response.len());
 
-        // Parse XML and extract lyrics
-        let mut result = LyricResult {
-            code: 0,
-            lyric: String::new(),
-            trans: String::new(),
-            roma: String::new(),
-        };
-
-        // Use proper XML parsing to extract encrypted lyrics
         let lyrics_map = parse_lyric_xml(&response)?;
         debug!("Parsed XML, found {} lyric tags", lyrics_map.len());
-        
-        // Process original lyrics (content tag)
-        if let Some(encrypted) = lyrics_map.get("content") {
-            // Remove ALL whitespace including newlines
-            let encrypted: String = encrypted.chars().filter(|c| !c.is_whitespace()).collect();
-            if !encrypted.is_empty() {
-                debug!("Found encrypted original lyrics, length: {} chars (after whitespace removal), preview: {}", 
-                    encrypted.len(), 
-                    encrypted.chars().collect::<String>());
-                match decrypt_lyrics(&encrypted) {
-                    Ok(decrypted) => {
-                        debug!("Successfully decrypted original lyrics, length: {} chars", decrypted.len());
-                        // Check if decrypted content is XML (Lyric_1 format)
-                        if decrypted.contains("<?xml") {
-                            if let Ok(inner_lyrics) = parse_nested_lyric_xml(&decrypted) {
-                                result.lyric = inner_lyrics;
-                            } else {
-                                result.lyric = decrypted;
-                            }
-                        } else {
-                            result.lyric = decrypted;
-                        }
-                    }
-                    Err(e) => {
-                        error!("Failed to decrypt original lyrics: {}", e);
-                    }
-                }
-            }
-        }
 
-        // Process translation lyrics (contentts tag)
-        if let Some(encrypted) = lyrics_map.get("contentts") {
-            // Remove ALL whitespace including newlines
-            let encrypted: String = encrypted.chars().filter(|c| !c.is_whitespace()).collect();
-            if !encrypted.is_empty() {
-                debug!("Found encrypted translation lyrics, length: {} chars (after whitespace removal)", encrypted.len());
-                match decrypt_lyrics(&encrypted) {
-                    Ok(decrypted) => {
-                        debug!("Successfully decrypted translation lyrics, length: {} chars", decrypted.len());
-                        result.trans = decrypted;
-                    }
-                    Err(e) => {
-                        error!("Failed to decrypt translation lyrics: {}", e);
-                    }
-                }
-            }
-        }
-
-        // Process romanization lyrics (contentroma tag)
-        if let Some(encrypted) = lyrics_map.get("contentroma") {
-            // Remove ALL whitespace including newlines
-            let encrypted: String = encrypted.chars().filter(|c| !c.is_whitespace()).collect();
-            if !encrypted.is_empty() {
-                debug!("Found encrypted romanization lyrics, length: {} chars (after whitespace removal)", encrypted.len());
-                match decrypt_lyrics(&encrypted) {
-                    Ok(decrypted) => {
-                        debug!("Successfully decrypted romanization lyrics, length: {} chars", decrypted.len());
-                        result.roma = decrypted;
-                    }
-                    Err(e) => {
-                        error!("Failed to decrypt romanization lyrics: {}", e);
-                    }
-                }
-            }
-        }
+        let decode = |tag: &str| lyrics_map.get(tag).and_then(|raw| decode_lyric_field(tag, raw));
+        let result = LyricResult {
+            code: 0,
+            lyric: decode("content").unwrap_or_default(),
+            trans: decode("contentts").unwrap_or_default(),
+            roma: decode("contentroma").unwrap_or_default(),
+        };
 
         info!("Lyrics retrieval complete. Original: {}, Translation: {}, Romanization: {}", 
             !result.lyric.is_empty(), !result.trans.is_empty(), !result.roma.is_empty());
@@ -404,6 +352,39 @@ fn resolve_resp_json(callback_sign: &str, val: &str) -> String {
     result
 }
 
+/// Decode one lyric tag from the download response into plain LRC/QRC text.
+///
+/// Original and romanization are hex-encoded encrypted blobs, whereas the
+/// translation (`contentts`) is usually served as plain LRC, so only hex-looking
+/// payloads are decrypted. Decrypted payloads are often wrapped in a QRC XML
+/// envelope, which is unwrapped here.
+fn decode_lyric_field(tag: &str, raw: &str) -> Option<String> {
+    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return None;
+    }
+
+    let is_encrypted = compact.len() % 2 == 0 && compact.chars().all(|c| c.is_ascii_hexdigit());
+    let text = if is_encrypted {
+        match decrypt_lyrics(&compact) {
+            Ok(decrypted) => decrypted,
+            Err(e) => {
+                error!("Failed to decrypt {} lyrics: {}", tag, e);
+                return None;
+            }
+        }
+    } else {
+        raw.trim().to_string()
+    };
+
+    if text.contains("<?xml") {
+        if let Ok(inner) = parse_nested_lyric_xml(&text) {
+            return Some(inner);
+        }
+    }
+    Some(text)
+}
+
 /// Parse the outer XML response to extract encrypted lyric content from tags
 fn parse_lyric_xml(xml_str: &str) -> Result<HashMap<String, String>> {
     let mut reader = Reader::from_str(xml_str);
@@ -513,6 +494,51 @@ mod tests {
         let api = QQMusicApi::new(None).unwrap();
         let result = api.search("告白气球", SearchType::SongId).await;
         assert!(result.is_ok());
+    }
+
+    fn qrc_envelope(content: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<QrcInfos><LyricInfo LyricCount=\"1\">\
+             <Lyric_1 LyricType=\"1\" LyricContent=\"{}\"/></LyricInfo></QrcInfos>",
+            content
+        )
+    }
+
+    #[test]
+    fn decode_plain_translation_is_returned_as_is() {
+        let raw = "\n[ti:x]\n[00:01.00]hello world\n";
+        assert_eq!(
+            decode_lyric_field("contentts", raw).as_deref(),
+            Some("[ti:x]\n[00:01.00]hello world")
+        );
+    }
+
+    #[test]
+    fn decode_encrypted_field_unwraps_qrc_envelope() {
+        let inner = "[kana:1よる]\n[0,500]夜(0,500)";
+        let encrypted = crate::qqmusic::decrypt::encrypt_lyrics(&qrc_envelope(inner));
+        assert_eq!(decode_lyric_field("contentroma", &encrypted).as_deref(), Some(inner));
+    }
+
+    #[test]
+    fn decode_encrypted_field_tolerates_whitespace() {
+        let encrypted = crate::qqmusic::decrypt::encrypt_lyrics("[00:01.00]plain");
+        let wrapped = format!("\n  {}\n{}\n", &encrypted[..16], &encrypted[16..]);
+        assert_eq!(decode_lyric_field("content", &wrapped).as_deref(), Some("[00:01.00]plain"));
+    }
+
+    #[test]
+    fn decode_empty_field_is_none() {
+        assert_eq!(decode_lyric_field("content", "  \n "), None);
+    }
+
+    #[test]
+    fn parse_lyric_xml_reads_cdata_tags() {
+        let xml = "<root><content><![CDATA[AABB]]></content>\
+                   <contentts><![CDATA[[00:01.00]hi]]></contentts></root>";
+        let map = parse_lyric_xml(xml).unwrap();
+        assert_eq!(map.get("content").map(String::as_str), Some("AABB"));
+        assert_eq!(map.get("contentts").map(String::as_str), Some("[00:01.00]hi"));
     }
 
     #[test]

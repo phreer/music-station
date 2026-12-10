@@ -366,9 +366,35 @@ fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 
+/// Inverse of [`decrypt_lyrics`], used to build synthetic fixtures in tests.
+#[cfg(test)]
+pub(crate) fn encrypt_lyrics(text: &str) -> String {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(text.as_bytes()).unwrap();
+    let mut data = encoder.finish().unwrap();
+    data.resize(data.len().div_ceil(8) * 8, 0);
+
+    let mut key_schedule = [[[0u8; 6]; 16]; 3];
+    triple_des_key_setup(QQ_KEY, &mut key_schedule, ENCRYPT);
+    let mut out = vec![0u8; data.len()];
+    for (chunk, dst) in data.chunks(8).zip(out.chunks_mut(8)) {
+        triple_des_crypt(chunk, dst, &key_schedule);
+    }
+    out.iter().map(|b| format!("{:02X}", b)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_encrypt_decrypt_roundtrip() {
+        let text = "[0,500]こ(0,250)ん(250,250)\n";
+        assert_eq!(decrypt_lyrics(&encrypt_lyrics(text)).unwrap(), text);
+    }
     
     #[test]
     fn test_decrypt_full_debug() {
