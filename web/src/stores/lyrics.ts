@@ -5,6 +5,8 @@ import { fetchLyrics } from '@/api/lyrics'
 import { ApiError } from '@/api/client'
 import { useLrcParser } from '@/composables/useLrcParser'
 
+const BACKWARD_JITTER_SECONDS = 0.3
+
 export const useLyricsStore = defineStore('lyrics', () => {
   const currentLyrics = ref<Lyrics | null>(null)
   const isLoading = ref(false)
@@ -17,7 +19,7 @@ export const useLyricsStore = defineStore('lyrics', () => {
   const hasLyrics = ref(false)
   let loadController: AbortController | null = null
   let requestId = 0
-
+  let lastTime = 0
   const { parseLrc, parseWordLevel } = useLrcParser()
 
   const hasParsedLines = computed(() => parsedLines.value.length > 0)
@@ -62,6 +64,11 @@ export const useLyricsStore = defineStore('lyrics', () => {
   function updateCurrentTime(time: number) {
     const lines = parsedLines.value
     if (lines.length === 0) return
+
+    // Ignore tiny backward jitter (buffering, timeupdate vs seeked ordering) so the
+    // active line/word doesn't flip back and forth. Larger drops are real seeks.
+    if (time < lastTime && lastTime - time < BACKWARD_JITTER_SECONDS) return
+    lastTime = time
 
     const prevIdx = currentLineIndex.value
 
@@ -127,6 +134,7 @@ export const useLyricsStore = defineStore('lyrics', () => {
     parsedLines.value = []
     currentLineIndex.value = -1
     currentWordIndex.value = -1
+    lastTime = 0
     hasLyrics.value = false
   }
 

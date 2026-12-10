@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NEmpty, NSpin } from 'naive-ui'
 import { tr } from '@/i18n'
 import { useLyricsStore } from '@/stores/lyrics'
@@ -14,21 +14,39 @@ const ui = useUiStore()
 const scroller = ref<HTMLElement | null>(null)
 const following = ref(true)
 
-async function follow(instant = false) {
-  await nextTick()
+const SCROLL_EPSILON_PX = 2
+let frame = 0
+let pendingInstant = false
+
+// Coalesce triggers within a frame so a burst of line changes yields one scroll
+// instead of repeatedly restarting an in-flight smooth scroll.
+function follow(instant = false) {
+  pendingInstant ||= instant
+  if (frame) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    const forceInstant = pendingInstant
+    pendingInstant = false
+    scrollToCurrent(forceInstant)
+  })
+}
+
+function scrollToCurrent(instant: boolean) {
   const container = scroller.value
   const line = container?.querySelector<HTMLElement>(`[data-idx="${lyrics.currentLineIndex}"]`)
   if (!container || !line || !following.value) return
+  const top = Math.round(line.offsetTop - container.clientHeight / 2 + line.offsetHeight / 2)
+  if (!instant && Math.abs(top - container.scrollTop) < SCROLL_EPSILON_PX) return
   // Scroll only this container; scrollIntoView can move the entire application.
   container.scrollTo({
-    top: line.offsetTop - container.clientHeight / 2 + line.offsetHeight / 2,
+    top,
     behavior: instant || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
   })
 }
 
 function returnToCurrent() {
   following.value = true
-  void follow()
+  follow()
 }
 
 function manualScroll() { following.value = false }
@@ -36,13 +54,14 @@ function handleKey(event: KeyboardEvent) {
   if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) manualScroll()
 }
 
-watch(() => lyrics.currentLineIndex, () => { void follow() })
-watch(() => lyrics.parsedLines, () => { void follow(true) }, { immediate: true })
+watch(() => lyrics.currentLineIndex, () => follow())
+watch(() => lyrics.parsedLines, () => follow(true), { immediate: true })
 watch(() => player.currentTrackId, () => {
   following.value = true
   if (scroller.value) scroller.value.scrollTop = 0
 })
-watch(() => ui.lyricsFontSize, () => { void follow(true) })
+watch(() => ui.lyricsFontSize, () => follow(true))
+onBeforeUnmount(() => cancelAnimationFrame(frame))
 </script>
 
 <template>
@@ -77,9 +96,10 @@ watch(() => ui.lyricsFontSize, () => { void follow(true) })
 .state { padding: 40px 0; display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--app-text-muted); }
 .plain { white-space: pre-wrap; font-size: var(--lyrics-font-size); line-height: 1.8; color: var(--app-text-muted); }
 .lines { display: flex; flex-direction: column; gap: 14px; padding-block: 12px 40px; }
-.line { font-size: var(--lyrics-font-size); line-height: 1.6; text-align: center; padding: 8px; border-radius: 8px; color: var(--app-text-muted); transition: color 0.2s, background 0.2s; }
-.active { color: var(--app-primary); font-weight: 600; background: var(--app-active-bg); box-shadow: inset 2px 0 var(--app-primary); }
-.wordActive { color: var(--app-primary); font-weight: 800; }
+/* Keep font-weight identical across states: changing it alters text width and re-wraps lines, shifting the layout. */
+.line { font-size: var(--lyrics-font-size); font-weight: 500; line-height: 1.6; text-align: center; padding: 8px; border-radius: 8px; color: var(--app-text-muted); transition: color 0.2s, background 0.2s; }
+.active { color: var(--app-primary); background: var(--app-active-bg); box-shadow: inset 2px 0 var(--app-primary); }
+.wordActive { color: var(--app-primary); }
 .follow { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); box-shadow: 0 4px 16px var(--app-shadow); }
 
 .immersive .scroller {
