@@ -56,7 +56,7 @@ export function useLrcParser() {
         // Strip word-level timing if present, keeping only text
         const hasWordTiming = /\(\d+,\d+\)/.test(trimmed)
         const cleanText = hasWordTiming
-          ? trimmed.replace(/(.+?)\((\d+),(\d+)\)/g, '$1').replace(/\s+/g, ' ').trim()
+          ? trimmed.replace(/\(\d+,\d+\)/g, '').replace(/\s+/g, ' ').trim()
           : trimmed
         if (cleanText) {
           lines.push({ time, text: cleanText })
@@ -103,8 +103,9 @@ export function useLrcParser() {
     }
 
     // Fallback: if no word-level timing found, treat as single word
-    if (words.length === 0 && text.trim()) {
-      words.push({ text: text.trim(), offset: 0, duration: 0 })
+    const plain = text.replace(/\(\d+,\d+\)/g, '').trim()
+    if (words.length === 0 && plain) {
+      words.push({ text: plain, offset: 0, duration: 0 })
     }
 
     return words

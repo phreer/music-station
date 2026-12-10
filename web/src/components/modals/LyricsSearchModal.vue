@@ -3,7 +3,7 @@ import { tr } from '@/i18n'
 import { ref, watch } from 'vue'
 import { NModal, NCard, NInput, NButton, NSpace, NSpin, NEmpty } from 'naive-ui'
 import { Search } from 'lucide-vue-next'
-import type { Track, LyricsSearchResult, Lyrics } from '@/types'
+import type { Track, LyricsSearchResult, Lyrics, LyricFormat, LyricVariant } from '@/types'
 import { searchLyrics, fetchLyricsFromProvider } from '@/api/lyrics'
 import { formatDuration } from '@/utils/format'
 
@@ -17,8 +17,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   'update:show': [value: boolean]
-  // Emits the fetched content + format back to LyricsModal
-  select: [content: string, format: string]
+  // Emits the fetched content, format and companion texts back to LyricsModal
+  select: [content: string, format: LyricFormat, variants: LyricVariant[]]
 }>()
 
 const query = ref('')
@@ -65,7 +65,7 @@ async function handleSelect(result: SearchResultWithProvider) {
   isFetching.value = result.id
   try {
     const lyrics: Lyrics = await fetchLyricsFromProvider(result.provider, result.id)
-    emit('select', lyrics.content, lyrics.format)
+    emit('select', lyrics.content, lyrics.format, lyrics.variants ?? [])
     emit('update:show', false)
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to fetch lyrics'

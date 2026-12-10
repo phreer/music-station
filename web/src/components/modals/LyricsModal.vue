@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import {
   NModal, NCard, NForm, NFormItem, NInput, NSelect, NButton, NSpace, NTabs, NTabPane,
 } from 'naive-ui'
-import type { Track, Lyrics } from '@/types'
+import type { Track, Lyrics, LyricFormat, LyricVariant, LyricVariantKind } from '@/types'
 import { uploadLyrics, deleteLyrics, fetchLyrics } from '@/api/lyrics'
 import { useLyricsStore } from '@/stores/lyrics'
 import { useLibraryStore } from '@/stores/library'
@@ -19,8 +19,13 @@ const emit = defineEmits<{ 'update:show': [value: boolean] }>()
 const lyricsStore = useLyricsStore()
 const library = useLibraryStore()
 
+const VARIANT_KINDS: LyricVariantKind[] = ['translation', 'romanization']
 const content = ref('')
-const format = ref<'plain' | 'lrc' | 'lrc_word'>('lrc')
+const format = ref<LyricFormat>('lrc')
+const variantContent = ref<Record<LyricVariantKind, string>>({ translation: '', romanization: '' })
+const variantFormat = ref<Record<LyricVariantKind, LyricFormat>>({ translation: 'lrc', romanization: 'lrc' })
+// Variants are only sent when they were loaded, so a failed load can never wipe stored ones.
+const variantsLoaded = ref(false)
 const language = ref('')
 const source = ref('')
 const isSaving = ref(false)
@@ -34,12 +39,22 @@ const formatOptions = computed(() => [
   { label: tr('Plain text'), value: 'plain' },
 ])
 
+function setVariants(variants: LyricVariant[]) {
+  for (const kind of VARIANT_KINDS) {
+    const variant = variants.find((v) => v.kind === kind)
+    variantContent.value[kind] = variant?.content ?? ''
+    variantFormat.value[kind] = variant?.format ?? 'lrc'
+  }
+}
+
 // Populate existing lyrics when opening
 watch(
   () => props.show,
   async (visible) => {
     if (!visible || !props.track) return
     error.value = null
+    variantsLoaded.value = false
+    setVariants([])
     if (props.track.has_lyrics) {
       try {
         const existing: Lyrics = await fetchLyrics(props.track.id)
@@ -47,6 +62,8 @@ watch(
         format.value = existing.format
         language.value = existing.language ?? ''
         source.value = existing.source ?? ''
+        setVariants(existing.variants ?? [])
+        variantsLoaded.value = true
       } catch {
         content.value = ''
       }
@@ -55,6 +72,7 @@ watch(
       format.value = 'lrc'
       language.value = ''
       source.value = ''
+      variantsLoaded.value = true
     }
   },
 )
@@ -72,7 +90,14 @@ async function handleSave() {
   isSaving.value = true
   error.value = null
   try {
-    await uploadLyrics(props.track.id, content.value, format.value, language.value, source.value)
+    const variants = variantsLoaded.value
+      ? VARIANT_KINDS.filter((kind) => variantContent.value[kind].trim()).map((kind) => ({
+          kind,
+          content: variantContent.value[kind],
+          format: variantFormat.value[kind],
+        }))
+      : undefined
+    await uploadLyrics(props.track.id, content.value, format.value, language.value, source.value, variants)
     // Update library flag and reload lyrics store if this is the current track
     library.updateTrackLocally(props.track.id, { has_lyrics: true })
     if (lyricsStore.currentLyrics?.track_id === props.track.id || !lyricsStore.currentLyrics) {
@@ -101,10 +126,12 @@ async function handleDelete() {
   }
 }
 
-function handleSearchResult(text: string, fmt: string) {
+function handleSearchResult(text: string, fmt: LyricFormat, variants: LyricVariant[]) {
   content.value = text
-  format.value = fmt as 'plain' | 'lrc' | 'lrc_word'
+  format.value = fmt
   source.value = 'online'
+  setVariants(variants)
+  variantsLoaded.value = true
 }
 </script>
 
@@ -140,6 +167,22 @@ function handleSearchResult(text: string, fmt: string) {
                 <NInput v-model:value="source" :placeholder="tr('e.g. netease')" style="width: 130px" />
               </NFormItem>
             </NSpace>
+          </NForm>
+        </NTabPane>
+        <NTabPane v-for="kind in VARIANT_KINDS" :key="kind" :name="kind" :tab="kind === 'translation' ? tr('Translation') : tr('Romanization')">
+          <NForm>
+            <NFormItem :label="tr('Content')">
+              <NInput
+                v-model:value="variantContent[kind]"
+                type="textarea"
+                :placeholder="tr('Paste lyrics here...')"
+                :autosize="{ minRows: 14, maxRows: 22 }"
+                style="font-family: monospace; font-size: 13px"
+              />
+            </NFormItem>
+            <NFormItem :label="tr('Format')" style="max-width: 240px">
+              <NSelect v-model:value="variantFormat[kind]" :options="formatOptions" />
+            </NFormItem>
           </NForm>
         </NTabPane>
       </NTabs>

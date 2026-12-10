@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NEmpty, NSpin } from 'naive-ui'
 import { tr } from '@/i18n'
 import { useLyricsStore } from '@/stores/lyrics'
@@ -13,6 +13,20 @@ const player = usePlayerStore()
 const ui = useUiStore()
 const scroller = ref<HTMLElement | null>(null)
 const following = ref(true)
+
+type Layer = 'furigana' | 'romanization' | 'translation'
+const layers = computed(() => {
+  const available: [Layer, string, boolean, boolean][] = [
+    ['furigana', tr('Furigana'), lyrics.hasFurigana, ui.showFurigana],
+    ['romanization', tr('Romanization'), lyrics.hasRomanization, ui.showRomanization],
+    ['translation', tr('Translation'), lyrics.hasTranslation, ui.showTranslation],
+  ]
+  return available.filter(([, , present]) => present).map(([key, label, , on]) => ({ key, label, on }))
+})
+
+function wordActive(lineIndex: number, wordIndex: number | undefined) {
+  return lineIndex === lyrics.currentLineIndex && wordIndex !== undefined && wordIndex <= lyrics.currentWordIndex
+}
 
 const SCROLL_EPSILON_PX = 2
 let frame = 0
@@ -56,6 +70,7 @@ function handleKey(event: KeyboardEvent) {
 
 watch(() => lyrics.currentLineIndex, () => follow())
 watch(() => lyrics.parsedLines, () => follow(true), { immediate: true })
+watch(() => [ui.showFurigana, ui.showRomanization, ui.showTranslation], () => follow(true))
 watch(() => player.currentTrackId, () => {
   following.value = true
   if (scroller.value) scroller.value.scrollTop = 0
@@ -66,6 +81,10 @@ onBeforeUnmount(() => cancelAnimationFrame(frame))
 
 <template>
   <div :class="[$style.content, immersive && $style.immersive]" :style="{ '--lyrics-font-size': `${ui.lyricsFontSize}px`, '--lyrics-font-family': LYRICS_FONT_STACKS[ui.lyricsFontFamily] }">
+    <div v-if="layers.length" :class="$style.layers" role="group" :aria-label="tr('Lyrics display')">
+      <NButton v-for="layer in layers" :key="layer.key" size="tiny" round :secondary="layer.on" :quaternary="!layer.on"
+        :type="layer.on ? 'primary' : 'default'" :aria-pressed="layer.on" @click="ui.setLyricsLayer(layer.key, !layer.on)">{{ layer.label }}</NButton>
+    </div>
     <div ref="scroller" :class="$style.scroller" tabindex="0" :aria-label="tr('Lyrics')"
       :aria-busy="lyrics.isLoading" @wheel.passive="manualScroll" @touchstart.passive="manualScroll"
       @pointerdown="manualScroll" @keydown="handleKey">
@@ -78,11 +97,21 @@ onBeforeUnmount(() => cancelAnimationFrame(frame))
         <div v-for="(line, idx) in lyrics.parsedLines" :key="idx" :data-idx="idx"
           :aria-current="idx === lyrics.currentLineIndex ? 'true' : undefined"
           :class="[$style.line, idx === lyrics.currentLineIndex && $style.active]">
-          <template v-if="line.words?.length">
-            <span v-for="(word, wi) in line.words" :key="wi"
-              :class="idx === lyrics.currentLineIndex && wi <= lyrics.currentWordIndex && $style.wordActive">{{ word.text }}</span>
-          </template>
-          <template v-else>{{ line.text || '\u00a0' }}</template>
+          <div :class="[$style.main, ui.showFurigana && line.segments?.some((segment) => segment.reading) && $style.withReadings]">
+            <template v-if="ui.showFurigana && line.segments">
+              <template v-for="(segment, si) in line.segments" :key="si">
+                <ruby v-if="segment.reading" :class="wordActive(idx, segment.wordIndex) && $style.wordActive">{{ segment.text }}<rt>{{ segment.reading }}</rt></ruby>
+                <span v-else :class="wordActive(idx, segment.wordIndex) && $style.wordActive">{{ segment.text }}</span>
+              </template>
+            </template>
+            <template v-else-if="line.words?.length">
+              <span v-for="(word, wi) in line.words" :key="wi"
+                :class="idx === lyrics.currentLineIndex && wi <= lyrics.currentWordIndex && $style.wordActive">{{ word.text }}</span>
+            </template>
+            <template v-else>{{ line.text || '\u00a0' }}</template>
+          </div>
+          <div v-if="ui.showRomanization && line.romanization" :class="$style.companion">{{ line.romanization }}</div>
+          <div v-if="ui.showTranslation && line.translation" :class="$style.companion">{{ line.translation }}</div>
         </div>
       </div>
     </div>
@@ -100,6 +129,10 @@ onBeforeUnmount(() => cancelAnimationFrame(frame))
 .line { font-family: var(--lyrics-font-family); font-size: var(--lyrics-font-size); font-weight: 500; line-height: 1.6; text-align: center; padding: 8px; border-radius: 8px; color: var(--app-text-muted); transition: color 0.2s, background 0.2s; }
 .active { color: var(--app-primary); background: var(--app-active-bg); box-shadow: inset 2px 0 var(--app-primary); }
 .wordActive { color: var(--app-primary); }
+.main.withReadings { line-height: 2.1; }
+.main rt { font-size: 0.5em; line-height: 1; font-weight: 400; }
+.companion { margin-top: 2px; font-size: 0.78em; line-height: 1.5; font-weight: 400; opacity: 0.8; }
+.layers { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 8px 12px 0; flex-shrink: 0; }
 .follow { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); box-shadow: 0 4px 16px var(--app-shadow); }
 
 .immersive .scroller {

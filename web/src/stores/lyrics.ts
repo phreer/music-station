@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { Lyrics, ParsedLyricsLine } from '@/types'
+import type { LyricFormat, Lyrics, ParsedLyricsLine } from '@/types'
 import { fetchLyrics } from '@/api/lyrics'
 import { ApiError } from '@/api/client'
 import { useLrcParser } from '@/composables/useLrcParser'
+import { alignCompanion, applyRuby, parseKanaHeader } from '@/utils/lyricsLayers'
 
 const BACKWARD_JITTER_SECONDS = 0.3
 
@@ -23,6 +24,9 @@ export const useLyricsStore = defineStore('lyrics', () => {
   const { parseLrc, parseWordLevel } = useLrcParser()
 
   const hasParsedLines = computed(() => parsedLines.value.length > 0)
+  const hasTranslation = computed(() => parsedLines.value.some((line) => line.translation))
+  const hasRomanization = computed(() => parsedLines.value.some((line) => line.romanization))
+  const hasFurigana = computed(() => parsedLines.value.some((line) => line.segments?.some((segment) => segment.reading)))
 
   async function loadForTrack(trackId: string) {
     reset()
@@ -47,18 +51,27 @@ export const useLyricsStore = defineStore('lyrics', () => {
     }
   }
 
+  function parseByFormat(content: string, format: LyricFormat): ParsedLyricsLine[] {
+    if (format === 'lrc') return parseLrc(content)
+    if (format === 'lrc_word') return parseWordLevel(content)
+    // Plain text: one "line" per text line, no timestamps
+    return content.split('\n').map((text) => ({ time: -1, text }))
+  }
+
   function parseContent(lyrics: Lyrics) {
-    if (lyrics.format === 'lrc') {
-      parsedLines.value = parseLrc(lyrics.content)
-    } else if (lyrics.format === 'lrc_word') {
-      parsedLines.value = parseWordLevel(lyrics.content)
-    } else {
-      // Plain text: one "line" per text line, no timestamps
-      parsedLines.value = lyrics.content.split('\n').map((text) => ({
-        time: -1,
-        text,
-      }))
+    let lines = parseByFormat(lyrics.content, lyrics.format)
+    if (lyrics.format === 'plain') {
+      parsedLines.value = lines
+      return
     }
+
+    lines = applyRuby(lines, parseKanaHeader(lyrics.content)) ?? lines
+    for (const variant of lyrics.variants ?? []) {
+      if (variant.format === 'plain') continue
+      const aligned = alignCompanion(lines, parseByFormat(variant.content, variant.format))
+      for (const [index, text] of aligned) lines[index]![variant.kind] = text
+    }
+    parsedLines.value = lines
   }
 
   function updateCurrentTime(time: number) {
@@ -152,6 +165,9 @@ export const useLyricsStore = defineStore('lyrics', () => {
     sidebarVisible,
     hasLyrics,
     hasParsedLines,
+    hasTranslation,
+    hasRomanization,
+    hasFurigana,
     loadForTrack,
     updateCurrentTime,
     reset,

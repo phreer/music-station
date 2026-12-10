@@ -43,6 +43,15 @@ export const useUiStore = defineStore('ui', () => {
     clampLyricsFontSize(parseInt(localStorage.getItem('lyrics-font-size') ?? String(DEFAULT_LYRICS_FONT_SIZE))),
   )
   const lyricsFontFamily = ref(parseLyricsFontFamily(localStorage.getItem('lyrics-font-family')))
+  const showTranslation = ref(readFlag('lyrics-show-translation', true))
+  const showRomanization = ref(readFlag('lyrics-show-romanization', false))
+  const showFurigana = ref(readFlag('lyrics-show-furigana', true))
+
+  function setLyricsLayer(layer: 'translation' | 'romanization' | 'furigana', visible: boolean) {
+    const target = { translation: showTranslation, romanization: showRomanization, furigana: showFurigana }[layer]
+    target.value = visible
+    localStorage.setItem(`lyrics-show-${layer}`, String(visible))
+  }
 
   function toggleTheme() {
     isDarkMode.value = !isDarkMode.value
@@ -95,6 +104,10 @@ export const useUiStore = defineStore('ui', () => {
     lyricsFontSize,
     lyricsFontFamily,
     setLyricsFontFamily,
+    showTranslation,
+    showRomanization,
+    showFurigana,
+    setLyricsLayer,
     defaultLyricsFontSize: DEFAULT_LYRICS_FONT_SIZE,
     defaultLyricsPanelSide: DEFAULT_LYRICS_PANEL_SIDE,
     defaultSidebarWidth: DEFAULT_LYRICS_PANEL_WIDTH,
@@ -112,6 +125,11 @@ export const useUiStore = defineStore('ui', () => {
     resetLyricsFontSize,
   }
 })
+
+function readFlag(key: string, fallback: boolean) {
+  const saved = localStorage.getItem(key)
+  return saved === null ? fallback : saved === 'true'
+}
 
 function clampLyricsFontSize(size: number) {
   if (Number.isNaN(size)) return DEFAULT_LYRICS_FONT_SIZE

@@ -51,9 +51,18 @@ export interface Lyrics {
   format: LyricFormat
   language: string
   source: string
+  variants?: LyricVariant[]
 }
 
 export type LyricFormat = 'plain' | 'lrc' | 'lrc_word'
+
+export type LyricVariantKind = 'translation' | 'romanization'
+
+export interface LyricVariant {
+  kind: LyricVariantKind
+  content: string
+  format: LyricFormat
+}
 
 export interface LyricsSearchResult {
   id: string
@@ -82,6 +91,18 @@ export interface ParsedLyricsLine {
   time: number
   text: string
   words?: ParsedWord[]
+  /** Text split into plain and furigana-annotated pieces; present when readings are available. */
+  segments?: LyricsSegment[]
+  translation?: string
+  romanization?: string
+}
+
+export interface LyricsSegment {
+  text: string
+  /** Index into `words` of the word this piece belongs to, for word-level highlighting. */
+  wordIndex?: number
+  /** Kana reading rendered above `text`. */
+  reading?: string
 }
 
 export interface ParsedWord {

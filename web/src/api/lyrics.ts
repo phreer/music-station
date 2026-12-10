@@ -1,5 +1,5 @@
 import { get, put, del } from './client'
-import type { Lyrics, LyricsSearchResult } from '@/types'
+import type { Lyrics, LyricsSearchResult, LyricVariant } from '@/types'
 
 export async function fetchLyrics(trackId: string, signal?: AbortSignal): Promise<Lyrics> {
   return get<Lyrics>(`/lyrics/${trackId}`, signal)
@@ -11,10 +11,12 @@ export async function uploadLyrics(
   format: string,
   language?: string,
   source?: string,
+  variants?: LyricVariant[],
 ): Promise<void> {
-  const body: Record<string, string> = { content, format }
+  const body: Record<string, unknown> = { content, format }
   if (language) body.language = language
   if (source) body.source = source
+  if (variants) body.variants = variants
   await put<void>(`/lyrics/${trackId}`, body)
 }
 
