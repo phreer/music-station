@@ -5,6 +5,11 @@ const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/tracks' },
   { path: '/tracks', name: 'tracks', component: TracksView },
   {
+    path: '/daily',
+    name: 'daily',
+    component: () => import('@/views/DailyView.vue'),
+  },
+  {
     path: '/albums',
     name: 'albums',
     component: () => import('@/views/AlbumsView.vue'),

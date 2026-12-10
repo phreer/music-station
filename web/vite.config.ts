@@ -33,6 +33,7 @@ export default defineConfig({
       '/artists': 'http://localhost:3000',
       '/playlists': 'http://localhost:3000',
       '/stats': 'http://localhost:3000',
+      '/recommendations': 'http://localhost:3000',
     },
   },
 })

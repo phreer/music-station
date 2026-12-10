@@ -2,11 +2,12 @@
 import { tr } from '@/i18n'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { Music2, Disc3, Users, ListMusic, ChartNoAxesColumn } from 'lucide-vue-next'
+import { Music2, Disc3, Users, ListMusic, ChartNoAxesColumn, Sparkles } from 'lucide-vue-next'
 
 const route = useRoute()
 const items = computed(() => [
   { label: tr('Tracks'), key: 'tracks', icon: Music2 },
+  { label: tr('Daily'), key: 'daily', icon: Sparkles },
   { label: tr('Albums'), key: 'albums', icon: Disc3 },
   { label: tr('Artists'), key: 'artists', icon: Users },
   { label: tr('Playlists'), key: 'playlists', icon: ListMusic },

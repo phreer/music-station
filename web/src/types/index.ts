@@ -73,6 +73,11 @@ export interface LibraryStats {
   total_plays: number
 }
 
+export interface DailyRecommendations {
+  date: string
+  tracks: Track[]
+}
+
 export interface ParsedLyricsLine {
   time: number
   text: string
