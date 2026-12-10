@@ -4,7 +4,7 @@ import { NButton, NEmpty, NSpin } from 'naive-ui'
 import { tr } from '@/i18n'
 import { useLyricsStore } from '@/stores/lyrics'
 import { usePlayerStore } from '@/stores/player'
-import { useUiStore } from '@/stores/ui'
+import { LYRICS_FONT_STACKS, useUiStore } from '@/stores/ui'
 
 defineProps<{ immersive?: boolean }>()
 
@@ -60,12 +60,12 @@ watch(() => player.currentTrackId, () => {
   following.value = true
   if (scroller.value) scroller.value.scrollTop = 0
 })
-watch(() => ui.lyricsFontSize, () => follow(true))
+watch(() => [ui.lyricsFontSize, ui.lyricsFontFamily], () => follow(true))
 onBeforeUnmount(() => cancelAnimationFrame(frame))
 </script>
 
 <template>
-  <div :class="[$style.content, immersive && $style.immersive]" :style="{ '--lyrics-font-size': `${ui.lyricsFontSize}px` }">
+  <div :class="[$style.content, immersive && $style.immersive]" :style="{ '--lyrics-font-size': `${ui.lyricsFontSize}px`, '--lyrics-font-family': LYRICS_FONT_STACKS[ui.lyricsFontFamily] }">
     <div ref="scroller" :class="$style.scroller" tabindex="0" :aria-label="tr('Lyrics')"
       :aria-busy="lyrics.isLoading" @wheel.passive="manualScroll" @touchstart.passive="manualScroll"
       @pointerdown="manualScroll" @keydown="handleKey">
@@ -94,10 +94,10 @@ onBeforeUnmount(() => cancelAnimationFrame(frame))
 .content { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .scroller { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 32px 20px; scrollbar-width: thin; }
 .state { padding: 40px 0; display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--app-text-muted); }
-.plain { white-space: pre-wrap; font-size: var(--lyrics-font-size); line-height: 1.8; color: var(--app-text-muted); }
+.plain { white-space: pre-wrap; font-family: var(--lyrics-font-family); font-size: var(--lyrics-font-size); line-height: 1.8; color: var(--app-text-muted); }
 .lines { display: flex; flex-direction: column; gap: 14px; padding-block: 12px 40px; }
 /* Keep font-weight identical across states: changing it alters text width and re-wraps lines, shifting the layout. */
-.line { font-size: var(--lyrics-font-size); font-weight: 500; line-height: 1.6; text-align: center; padding: 8px; border-radius: 8px; color: var(--app-text-muted); transition: color 0.2s, background 0.2s; }
+.line { font-family: var(--lyrics-font-family); font-size: var(--lyrics-font-size); font-weight: 500; line-height: 1.6; text-align: center; padding: 8px; border-radius: 8px; color: var(--app-text-muted); transition: color 0.2s, background 0.2s; }
 .active { color: var(--app-primary); background: var(--app-active-bg); box-shadow: inset 2px 0 var(--app-primary); }
 .wordActive { color: var(--app-primary); }
 .follow { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); box-shadow: 0 4px 16px var(--app-shadow); }

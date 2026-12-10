@@ -4,6 +4,15 @@ import { ref } from 'vue'
 export type ViewName = 'tracks' | 'albums' | 'artists' | 'playlists' | 'stats'
 export type LyricsPanelSide = 'left' | 'right'
 
+export type LyricsFontFamily = 'default' | 'serif' | 'kai'
+
+export const LYRICS_FONT_STACKS: Record<LyricsFontFamily, string> = {
+  default: 'inherit',
+  serif: `'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', STSong, SimSun, Georgia, 'Times New Roman', serif`,
+  kai: `'LXGW WenKai', 'Kaiti SC', STKaiti, KaiTi, DFKai-SB, BiauKai, 'AR PL UKai CN', 'Noto Serif CJK SC', serif`,
+}
+
+const DEFAULT_LYRICS_FONT_FAMILY: LyricsFontFamily = 'default'
 const DEFAULT_LYRICS_FONT_SIZE = 17
 const MIN_LYRICS_FONT_SIZE = 13
 const MAX_LYRICS_FONT_SIZE = 26
@@ -33,6 +42,7 @@ export const useUiStore = defineStore('ui', () => {
   const lyricsFontSize = ref(
     clampLyricsFontSize(parseInt(localStorage.getItem('lyrics-font-size') ?? String(DEFAULT_LYRICS_FONT_SIZE))),
   )
+  const lyricsFontFamily = ref(parseLyricsFontFamily(localStorage.getItem('lyrics-font-family')))
 
   function toggleTheme() {
     isDarkMode.value = !isDarkMode.value
@@ -58,6 +68,11 @@ export const useUiStore = defineStore('ui', () => {
     localStorage.setItem('lyrics-font-size', String(lyricsFontSize.value))
   }
 
+  function setLyricsFontFamily(family: LyricsFontFamily) {
+    lyricsFontFamily.value = parseLyricsFontFamily(family)
+    localStorage.setItem('lyrics-font-family', lyricsFontFamily.value)
+  }
+
   function increaseLyricsFontSize() {
     setLyricsFontSize(lyricsFontSize.value + 1)
   }
@@ -78,6 +93,8 @@ export const useUiStore = defineStore('ui', () => {
     sidebarWidth,
     lyricsPanelSide,
     lyricsFontSize,
+    lyricsFontFamily,
+    setLyricsFontFamily,
     defaultLyricsFontSize: DEFAULT_LYRICS_FONT_SIZE,
     defaultLyricsPanelSide: DEFAULT_LYRICS_PANEL_SIDE,
     defaultSidebarWidth: DEFAULT_LYRICS_PANEL_WIDTH,
@@ -104,6 +121,10 @@ function clampLyricsFontSize(size: number) {
 function clampLyricsPanelWidth(width: number) {
   if (Number.isNaN(width)) return DEFAULT_LYRICS_PANEL_WIDTH
   return Math.min(MAX_LYRICS_PANEL_WIDTH, Math.max(MIN_LYRICS_PANEL_WIDTH, width))
+}
+
+function parseLyricsFontFamily(family: string | null): LyricsFontFamily {
+  return family === 'serif' || family === 'kai' ? family : DEFAULT_LYRICS_FONT_FAMILY
 }
 
 function parseLyricsPanelSide(side: string | null): LyricsPanelSide {

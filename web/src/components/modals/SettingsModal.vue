@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { NModal, NCard, NForm, NFormItem, NSelect, NSwitch, NButton } from 'naive-ui'
 import { language, setLanguage, tr } from '@/i18n'
 import { useUiStore } from '@/stores/ui'
@@ -10,6 +11,11 @@ const languageOptions = [
   { label: 'English', value: 'en' },
   { label: '简体中文', value: 'zh' },
 ]
+const lyricsFontOptions = computed(() => [
+  { label: tr('Default'), value: 'default' },
+  { label: tr('Serif'), value: 'serif' },
+  { label: tr('Kai'), value: 'kai' },
+])
 </script>
 
 <template>
@@ -31,6 +37,14 @@ const languageOptions = [
             :options="languageOptions"
             :aria-label="tr('Language')"
             @update:value="setLanguage"
+          />
+        </NFormItem>
+        <NFormItem :label="tr('Lyrics font')">
+          <NSelect
+            :value="ui.lyricsFontFamily"
+            :options="lyricsFontOptions"
+            :aria-label="tr('Lyrics font')"
+            @update:value="ui.setLyricsFontFamily"
           />
         </NFormItem>
         <NFormItem :label="tr('Appearance')">
