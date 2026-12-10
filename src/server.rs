@@ -27,6 +27,7 @@ use crate::lyrics::fetcher::{
 use crate::lyrics::music_search_provider::{NetEaseLyricsProvider, QQMusicLyricsProvider};
 use crate::lyrics::{Lyric, LyricDatabase, LyricFormat, LyricUpload};
 use crate::playlist::{Playlist, PlaylistCreate, PlaylistDatabase, PlaylistUpdate};
+use crate::recommendations::{DAILY_RECOMMENDATION_COUNT, pick_daily_tracks};
 use crate::stats::StatsDatabase;
 
 #[derive(Clone)]
@@ -108,6 +109,7 @@ pub fn create_router(
         .route("/albums/:name", get(get_album))
         .route("/artists", get(list_artists))
         .route("/artists/:name", get(get_artist))
+        .route("/recommendations/daily", get(get_daily_recommendations))
         .route("/stats", get(get_stats))
         .route("/stats/monthly-top-tracks", get(get_monthly_top_tracks))
         .route(
@@ -509,6 +511,36 @@ async fn get_monthly_top_tracks(
         })?;
 
     Ok(Json(MonthlyTopTracksResponse { month, tracks }))
+}
+
+#[derive(serde::Deserialize)]
+struct DailyRecommendationsQuery {
+    date: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct DailyRecommendationsResponse {
+    date: String,
+    tracks: Vec<Track>,
+}
+
+/// Get the daily track recommendations. Defaults to today in the server's
+/// local time zone; `date=YYYY-MM-DD` selects another day's picks.
+async fn get_daily_recommendations(
+    State(state): State<AppState>,
+    Query(query): Query<DailyRecommendationsQuery>,
+) -> Result<Json<DailyRecommendationsResponse>, StatusCode> {
+    let date = match query.date {
+        Some(date) => chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d")
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        None => chrono::Local::now().date_naive(),
+    };
+
+    let tracks = state.library.get_tracks().await;
+    Ok(Json(DailyRecommendationsResponse {
+        date: date.to_string(),
+        tracks: pick_daily_tracks(&tracks, date, DAILY_RECOMMENDATION_COUNT),
+    }))
 }
 
 /// Get cover art for a track

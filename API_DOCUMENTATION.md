@@ -20,6 +20,7 @@
   - [Playlists](#playlists)
   - [Favorites](#favorites)
   - [Statistics](#statistics)
+  - [Recommendations](#recommendations)
 - [Error Handling](#error-handling)
 - [Client Development Examples](#client-development-examples)
 
@@ -1085,6 +1086,34 @@ Content-Type: application/json
   "total_plays": 5678
 }
 ```
+
+---
+
+### Recommendations
+
+#### Get Daily Recommendations
+
+```http
+GET /recommendations/daily?date=2026-12-10
+```
+
+Returns up to 32 tracks picked for a day. The selection is derived from the date and track IDs, so it is the same for every request that day and needs no storage; adding or removing tracks in the library can change it.
+
+**Query Parameters:**
+- `date` (optional) - `YYYY-MM-DD`. Defaults to today in the server's local time zone
+
+**Response:**
+```json
+200 OK
+Content-Type: application/json
+
+{
+  "date": "2026-12-10",
+  "tracks": [ /* Track objects */ ]
+}
+```
+
+**Errors:** `400 Bad Request` if `date` is not a valid `YYYY-MM-DD` date.
 
 ---
 

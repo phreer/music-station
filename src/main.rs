@@ -3,6 +3,7 @@ mod favorites;
 mod library;
 mod lyrics;
 mod playlist;
+mod recommendations;
 mod server;
 mod stats;
 

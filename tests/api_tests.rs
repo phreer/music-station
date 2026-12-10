@@ -126,6 +126,34 @@ async fn monthly_top_tracks_accepts_month_and_rejects_invalid_month() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
+// ---- Daily recommendations ----
+
+#[tokio::test]
+async fn daily_recommendations_accepts_date_and_rejects_invalid_date() {
+    let (app, _dir) = setup().await;
+    let req = Request::get("/recommendations/daily?date=2026-12-10")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (status, json) = send_json(app.clone(), req).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["date"], "2026-12-10");
+    assert_eq!(json["tracks"], Value::Array(vec![]));
+
+    let req = Request::get("/recommendations/daily")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (status, json) = send_json(app.clone(), req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json["date"].is_string());
+
+    let req = Request::get("/recommendations/daily?date=2026-13-01")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (status, _) = send(app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 // ---- Albums & Artists ----
 
 #[tokio::test]

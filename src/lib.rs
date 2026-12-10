@@ -8,5 +8,6 @@ pub mod favorites;
 pub mod library;
 pub mod lyrics;
 pub mod playlist;
+pub mod recommendations;
 pub mod server;
 pub mod stats;

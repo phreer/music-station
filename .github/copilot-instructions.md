@@ -73,6 +73,7 @@ cargo test       # Run tests
 | `src/lyrics/music_search_provider.rs` | NetEase & QQ Music lyrics provider implementations |
 | `src/playlist.rs` | `PlaylistDatabase`, server-side CRUD for playlists |
 | `src/stats.rs` | `StatsDatabase`, play count persistence |
+| `src/recommendations.rs` | Deterministic daily track selection (`pick_daily_tracks`) |
 | `src/favorites.rs` | `FavoritesDatabase`, favorite artists persistence |
 | `src/bin/client.rs` | CLI client binary |
 | `static/` | New web client (Vue 3 + Vite, built output) |
@@ -123,6 +124,9 @@ cargo test       # Run tests
 - `GET /favorites/artists` — List all favorite artists
 - `PUT /favorites/artists/:name` — Add artist to favorites
 - `DELETE /favorites/artists/:name` — Remove artist from favorites
+
+**Recommendations:**
+- `GET /recommendations/daily?date=YYYY-MM-DD` — 32 tracks picked for the day (defaults to today, server local time)
 
 **Statistics:**
 - `GET /stats` — Library stats (total tracks, albums, artists, duration, size, play counts)
