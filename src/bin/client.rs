@@ -92,6 +92,30 @@ enum Command {
     /// Artist favorite management commands
     #[command(subcommand)]
     Favorite(FavoriteCommand),
+    /// Daily recommendation commands
+    #[command(subcommand)]
+    Daily(DailyCommand),
+}
+
+#[derive(Parser)]
+enum DailyCommand {
+    /// List the daily recommended tracks
+    #[command(after_help = LIST_FORMAT_HELP)]
+    List {
+        /// Date as YYYY-MM-DD; defaults to today on the server
+        #[arg(short, long)]
+        date: Option<String>,
+        /// Output template using {{.Field}} placeholders (one line per track).
+        /// Defaults to "{{.Title}}\t{{.Artist}}\t{{.Album}}"
+        #[arg(short, long)]
+        format: Option<String>,
+    },
+    /// Play the daily recommended tracks
+    Play {
+        /// Date as YYYY-MM-DD; defaults to today on the server
+        #[arg(short, long)]
+        date: Option<String>,
+    },
 }
 
 #[derive(Parser)]
@@ -360,6 +384,7 @@ async fn main() -> Result<()> {
         Command::Favorite(favorite_cmd) => {
             handle_favorite_command(&cli.server, favorite_cmd).await?
         }
+        Command::Daily(daily_cmd) => handle_daily_command(&cli.server, daily_cmd).await?,
     }
 
     Ok(())
@@ -543,6 +568,11 @@ async fn play_all_tracks(server: &str) -> Result<()> {
     println!("{:=<80}", "");
     println!();
 
+    play_tracks(server, &tracks).await
+}
+
+/// Streams `tracks` in order through a single audio sink and waits for playback to finish.
+async fn play_tracks(server: &str, tracks: &[Track]) -> Result<()> {
     // Create audio output stream once for all tracks
     let (_stream, stream_handle) =
         OutputStream::try_default().context("Failed to initialize audio output")?;
@@ -757,6 +787,58 @@ async fn show_playlist_info(server: &str, id: &str) -> Result<()> {
     println!("Tracks:      {}", playlist.tracks.len());
 
     Ok(())
+}
+
+async fn handle_daily_command(server: &str, cmd: DailyCommand) -> Result<()> {
+    match cmd {
+        DailyCommand::List { date, format } => {
+            let tracks = fetch_daily_tracks(server, date.as_deref()).await?;
+            let template = Template::parse(
+                format.as_deref().unwrap_or(DEFAULT_TRACK_FORMAT),
+                TRACK_FIELDS,
+            )?;
+            for (idx, track) in tracks.iter().enumerate() {
+                println!("{}", template.render(|f| track_field(track, idx, f)));
+            }
+            Ok(())
+        }
+        DailyCommand::Play { date } => {
+            let tracks = fetch_daily_tracks(server, date.as_deref()).await?;
+            if tracks.is_empty() {
+                println!("No tracks found in the library.");
+                return Ok(());
+            }
+            println!("Playing {} daily recommended tracks", tracks.len());
+            println!("{:=<80}", "");
+            println!();
+            play_tracks(server, &tracks).await
+        }
+    }
+}
+
+async fn fetch_daily_tracks(server: &str, date: Option<&str>) -> Result<Vec<Track>> {
+    #[derive(Deserialize)]
+    struct DailyRecommendations {
+        tracks: Vec<Track>,
+    }
+
+    let mut request = reqwest::Client::new().get(format!("{}/recommendations/daily", server));
+    if let Some(date) = date {
+        request = request.query(&[("date", date)]);
+    }
+    let response = request
+        .send()
+        .await
+        .context("Failed to connect to server")?;
+    if response.status() == reqwest::StatusCode::BAD_REQUEST {
+        anyhow::bail!("Invalid date, expected YYYY-MM-DD");
+    }
+    if !response.status().is_success() {
+        anyhow::bail!("Server returned error: {}", response.status());
+    }
+
+    let daily: DailyRecommendations = response.json().await.context("Failed to parse response")?;
+    Ok(daily.tracks)
 }
 
 async fn handle_favorite_command(server: &str, cmd: FavoriteCommand) -> Result<()> {

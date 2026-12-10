@@ -68,6 +68,12 @@ cargo run --bin music-client -- playlist list <playlist-id>
 
 # Custom output format; run `playlist list --help` for the available fields
 cargo run --bin music-client -- playlist list <playlist-id> --format="{{.FullPath}} {{.Title}}"
+
+# List today's 32 daily recommended tracks (--date YYYY-MM-DD for another day)
+cargo run --bin music-client -- daily list
+
+# Play the daily recommendations
+cargo run --bin music-client -- daily play
 ```
 
 ### Using gtk client
