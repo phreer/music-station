@@ -28,6 +28,19 @@ CREATE TABLE lyrics (
 );
 ```
 
+Companion texts (translation, romanization) live in a second table, one row per kind:
+
+```sql
+CREATE TABLE lyric_variants (
+    track_id TEXT NOT NULL,
+    kind TEXT NOT NULL,          -- 'translation' or 'romanization'
+    content TEXT NOT NULL,
+    format TEXT NOT NULL,        -- same values as lyrics.format
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (track_id, kind)
+);
+```
+
 ## API Endpoints
 
 ### Get Lyrics for a Track
@@ -45,9 +58,14 @@ GET /lyrics/:id
   "language": "en",
   "source": "Manual upload",
   "created_at": "2025-10-22T12:00:00Z",
-  "updated_at": "2025-10-22T12:00:00Z"
+  "updated_at": "2025-10-22T12:00:00Z",
+  "variants": [
+    { "kind": "translation", "format": "lrc", "content": "[00:12.00]第一行歌词" }
+  ]
 }
 ```
+
+`variants` lists the stored translation and/or romanization (empty when there are none).
 
 **Error Responses**:
 - `404 Not Found`: Track doesn't exist or has no lyrics
@@ -65,7 +83,11 @@ Content-Type: application/json
   "content": "[00:12.00]First line\n[00:16.50]Second line",
   "format": "lrc",       // Optional: "plain", "lrc", or "lrc_word" (auto-detected if omitted)
   "language": "en",      // Optional
-  "source": "Manual"     // Optional
+  "source": "Manual",    // Optional
+  "variants": [          // Optional: omit to keep stored variants, send [] to clear them
+    { "kind": "translation", "format": "lrc", "content": "[00:12.00]第一行" },
+    { "kind": "romanization", "format": "lrc", "content": "[00:12.00]dai ichi gyou" }
+  ]
 }
 ```
 
@@ -176,6 +198,10 @@ The server auto-detects format when none is specified (see `src/lyrics.rs`):
 1. If content matches word-level timing pattern `word(offset,duration)` → `lrc_word`
 2. If content contains standard LRC timestamps `[mm:ss.xx]` or offset timestamps `[offset,duration]` → `lrc`
 3. Otherwise → `plain`
+
+### Furigana (ruby) in QQ Music lyrics
+
+QQ Music original lyrics for Japanese songs carry a `[kana:...]` header line holding the readings of every kanji. It is a sequence of `<n><reading>` groups, where `n` is the number of kanji the reading covers (`1よる1か2あす`) and kana may carry optional `(offset,duration)` timing. Groups are consumed in order of appearance of kanji in the lyric body; the number of kanji must equal the sum of all `n`, otherwise the line is ignored. The header is stored verbatim inside `content`; the web client turns it into `<ruby>` annotations.
 
 ## Usage Examples
 

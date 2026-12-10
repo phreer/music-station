@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use music_station::library::MusicLibrary;
-use music_station::lyrics::{LyricDatabase, LyricFormat};
+use music_station::lyrics::{LyricDatabase, LyricFormat, LyricVariant};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "export-lyrics")]
@@ -67,6 +67,22 @@ fn get_extension(format: &LyricFormat) -> &'static str {
         LyricFormat::Plain => "txt",
         LyricFormat::Lrc => "lrc",
         LyricFormat::LrcWord => "wlrc",
+    }
+}
+
+/// Write each variant next to the main file as `<name>.<kind>.<ext>`.
+async fn export_variants(output: &Path, filename: &str, variants: &[LyricVariant]) {
+    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+    for variant in variants {
+        let name = format!(
+            "{}.{}.{}",
+            stem,
+            variant.kind.as_str(),
+            get_extension(&variant.format)
+        );
+        if let Err(e) = tokio::fs::write(output.join(&name), &variant.content).await {
+            tracing::error!("Failed to write {}: {}", name, e);
+        }
     }
 }
 
@@ -180,6 +196,7 @@ async fn main() -> Result<()> {
             Ok(_) => {
                 tracing::info!("Exported: {} -> {}", track_id, filename);
                 exported_count += 1;
+                export_variants(&cli.output, &filename, &lyric.variants).await;
             }
             Err(e) => {
                 tracing::error!("Failed to write {}: {}", filename, e);

@@ -53,7 +53,7 @@ cargo test       # Run tests
 4. Each file dispatched to format-specific handler via `AudioFile` trait in `audio.rs`
 5. Metadata extracted with Symphonia; tracks stored in `Arc<RwLock<Vec<Track>>>`
 6. Initializes 4 SQLite databases in `<library>/.music-station/` directory:
-   - `lyrics.db` — lyrics storage with format detection
+   - `lyrics.db` — lyrics storage with format detection, plus translation/romanization variants
    - `playlists.db` — server-side playlist persistence
    - `stats.db` — play count tracking
    - `favorites.db` — favorite artists
@@ -100,10 +100,10 @@ cargo test       # Run tests
 
 **Lyrics:**
 - `GET /lyrics/:id` — Get stored lyrics for track
-- `PUT /lyrics/:id` — Upload/update lyrics (multipart or JSON)
+- `PUT /lyrics/:id` — Upload/update lyrics (JSON; optional `variants` array for translation/romanization)
 - `DELETE /lyrics/:id` — Remove lyrics
 - `GET /lyrics/search?q=...&provider=...` — Search lyrics online
-- `GET /lyrics/fetch/:provider/:song_id` — Fetch from specific provider
+- `GET /lyrics/fetch/:provider/:song_id` — Fetch from specific provider (returns original plus `variants`)
 
 **Albums & Artists:**
 - `GET /albums` — List all albums with track counts and durations

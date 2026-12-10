@@ -3,7 +3,7 @@
 //! This module provides a trait-based system for fetching lyrics from various internet sources.
 //! It supports both synchronized (LRC format) and plain text lyrics.
 
-use super::{Lyric, LyricFormat};
+use super::{Lyric, LyricFormat, LyricVariant};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,9 @@ pub struct LyricsResponse {
     pub url: Option<String>,
     /// Additional metadata
     pub metadata: LyricsMetadata,
+    /// Companion texts such as translation or romanization
+    #[serde(default)]
+    pub variants: Vec<LyricVariant>,
 }
 
 /// Additional metadata about the lyrics
@@ -317,6 +320,7 @@ impl From<LyricsResponse> for Lyric {
             source: Some(response.source),
             created_at: chrono::Utc::now().to_rfc3339(),
             updated_at: chrono::Utc::now().to_rfc3339(),
+            variants: response.variants,
         }
     }
 }
@@ -368,6 +372,7 @@ mod tests {
                 source: self.name.clone(),
                 url: Some(format!("https://{}.example.com", self.name)),
                 metadata: LyricsMetadata::default(),
+                variants: Vec::new(),
             })
         }
     }

@@ -125,6 +125,13 @@ async fn main() -> Result<()> {
                                 "Failed to save lyric with new ID: {}",
                                 new_track_id
                             ))?;
+                        lyrics_db
+                            .set_variants(new_track_id, &lyric.variants)
+                            .await
+                            .context(format!(
+                                "Failed to save lyric variants with new ID: {}",
+                                new_track_id
+                            ))?;
 
                         // Delete old lyric entry
                         lyrics_db

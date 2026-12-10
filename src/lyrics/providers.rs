@@ -137,6 +137,7 @@ impl LyricsProvider for MockLyricsProvider {
                 copyright: None,
                 notes: Some("Example lyrics for testing".to_string()),
             },
+            variants: Vec::new(),
         })
     }
 
@@ -274,6 +275,7 @@ impl LyricsProvider for LocalLyricsProvider {
                 copyright: None,
                 notes: Some(format!("From: {}", result_id)),
             },
+            variants: Vec::new(),
         })
     }
 }

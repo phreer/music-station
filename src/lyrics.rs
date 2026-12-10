@@ -17,6 +17,41 @@ pub struct Lyric {
     pub source: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Companion texts of the original lyrics (translation, romanization).
+    #[serde(default)]
+    pub variants: Vec<LyricVariant>,
+}
+
+/// Kind of companion text stored alongside a track's original lyrics.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricVariantKind {
+    Translation,
+    Romanization,
+}
+
+impl LyricVariantKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LyricVariantKind::Translation => "translation",
+            LyricVariantKind::Romanization => "romanization",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "translation" => Some(LyricVariantKind::Translation),
+            "romanization" => Some(LyricVariantKind::Romanization),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LyricVariant {
+    pub kind: LyricVariantKind,
+    pub content: String,
+    pub format: LyricFormat,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -50,7 +85,7 @@ impl LyricFormat {
         // Check for word-level timing pattern: word(offset,duration)
         if content.contains("(") && content.contains(",") && content.contains(")") {
             // Look for pattern like: word(123,456)
-            let word_timing_regex = regex::Regex::new(r"\S+\(\d+,\d+\)").unwrap();
+            let word_timing_regex = regex::Regex::new(r"\S\s?\(\d+,\d+\)").unwrap();
             if word_timing_regex.is_match(content) {
                 return LyricFormat::LrcWord;
             }
@@ -62,7 +97,7 @@ impl LyricFormat {
             let lrc_regex = regex::Regex::new(r"\[\d+:\d{2}\.\d{2,3}\]|\[\d+,\d+\]").unwrap();
             if lrc_regex.is_match(content) {
                 // It's LRC format, but check if it has word-level timing
-                let word_timing_regex = regex::Regex::new(r"\S+\(\d+,\d+\)").unwrap();
+                let word_timing_regex = regex::Regex::new(r"\S\s?\(\d+,\d+\)").unwrap();
                 if word_timing_regex.is_match(content) {
                     return LyricFormat::LrcWord;
                 }
@@ -124,6 +159,22 @@ impl LyricDatabase {
         .await
         .context("Failed to create lyrics table")?;
 
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS lyric_variants (
+                track_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                content TEXT NOT NULL,
+                format TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (track_id, kind)
+            )
+            "#,
+        )
+        .execute(&self.pool)
+        .await
+        .context("Failed to create lyric_variants table")?;
+
         Ok(())
     }
 
@@ -169,7 +220,70 @@ impl LyricDatabase {
             source,
             created_at: now.clone(),
             updated_at: now,
+            variants: self.get_variants(track_id).await?,
         })
+    }
+
+    /// Replace all variants of a track's lyrics. Variants with blank content are dropped.
+    pub async fn set_variants(&self, track_id: &str, variants: &[LyricVariant]) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query("DELETE FROM lyric_variants WHERE track_id = ?")
+            .bind(track_id)
+            .execute(&mut *tx)
+            .await
+            .context("Failed to clear lyric variants")?;
+
+        for variant in variants.iter().filter(|v| !v.content.trim().is_empty()) {
+            sqlx::query(
+                r#"
+                INSERT INTO lyric_variants (track_id, kind, content, format, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(track_id, kind) DO UPDATE SET
+                    content = excluded.content,
+                    format = excluded.format,
+                    updated_at = excluded.updated_at
+                "#,
+            )
+            .bind(track_id)
+            .bind(variant.kind.as_str())
+            .bind(&variant.content)
+            .bind(variant.format.as_str())
+            .bind(&now)
+            .execute(&mut *tx)
+            .await
+            .context("Failed to save lyric variant")?;
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Get the variants of a track's lyrics, translation first.
+    pub async fn get_variants(&self, track_id: &str) -> Result<Vec<LyricVariant>> {
+        let rows = sqlx::query_as::<_, (String, String, String)>(
+            r#"
+            SELECT kind, content, format FROM lyric_variants
+            WHERE track_id = ?
+            ORDER BY kind DESC
+            "#,
+        )
+        .bind(track_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("Failed to fetch lyric variants")?;
+
+        Ok(rows
+            .into_iter()
+            .filter_map(|(kind, content, format)| {
+                Some(LyricVariant {
+                    kind: LyricVariantKind::from_str(&kind)?,
+                    content,
+                    format: LyricFormat::from_str(&format),
+                })
+            })
+            .collect())
     }
 
     /// Get lyrics for a specific track
@@ -197,21 +311,31 @@ impl LyricDatabase {
         .await
         .context("Failed to fetch lyric")?;
 
-        Ok(row.map(
-            |(track_id, content, format, language, source, created_at, updated_at)| Lyric {
-                track_id,
-                content,
-                format: LyricFormat::from_str(&format),
-                language,
-                source,
-                created_at,
-                updated_at,
-            },
-        ))
+        let Some((track_id, content, format, language, source, created_at, updated_at)) = row
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(Lyric {
+            variants: self.get_variants(&track_id).await?,
+            track_id,
+            content,
+            format: LyricFormat::from_str(&format),
+            language,
+            source,
+            created_at,
+            updated_at,
+        }))
     }
 
     /// Delete lyrics for a track
     pub async fn delete_lyric(&self, track_id: &str) -> Result<bool> {
+        sqlx::query("DELETE FROM lyric_variants WHERE track_id = ?")
+            .bind(track_id)
+            .execute(&self.pool)
+            .await
+            .context("Failed to delete lyric variants")?;
+
         let result = sqlx::query(
             r#"
             DELETE FROM lyrics
@@ -288,6 +412,10 @@ pub struct LyricUpload {
     pub format: Option<String>,
     pub language: Option<String>,
     pub source: Option<String>,
+    /// When present, replaces the stored variants (an empty list clears them);
+    /// when absent, stored variants are left untouched.
+    #[serde(default)]
+    pub variants: Option<Vec<LyricVariant>>,
 }
 
 #[cfg(test)]
@@ -424,5 +552,84 @@ mod tests {
         assert_eq!(stats.lrc_format_count, 1);
         // Note: plain_format_count includes LrcWord since the code does total - lrc
         assert_eq!(stats.plain_format_count, 2);
+    }
+
+    fn variant(kind: LyricVariantKind, content: &str) -> LyricVariant {
+        LyricVariant {
+            kind,
+            content: content.into(),
+            format: LyricFormat::Lrc,
+        }
+    }
+
+    #[tokio::test]
+    async fn variants_roundtrip_with_lyric() {
+        let (db, _dir) = make_db().await;
+        db.save_lyric("t1", "orig".into(), LyricFormat::Lrc, None, None)
+            .await
+            .unwrap();
+        assert!(db.get_lyric("t1").await.unwrap().unwrap().variants.is_empty());
+
+        let variants = vec![
+            variant(LyricVariantKind::Romanization, "[00:01.00]yo ru"),
+            variant(LyricVariantKind::Translation, "[00:01.00]夜"),
+        ];
+        db.set_variants("t1", &variants).await.unwrap();
+
+        let fetched = db.get_lyric("t1").await.unwrap().unwrap();
+        assert_eq!(fetched.variants.len(), 2);
+        assert_eq!(fetched.variants[0].kind, LyricVariantKind::Translation);
+        assert_eq!(fetched.variants[1].content, "[00:01.00]yo ru");
+    }
+
+    #[tokio::test]
+    async fn set_variants_replaces_and_skips_blank() {
+        let (db, _dir) = make_db().await;
+        db.set_variants(
+            "t1",
+            &[
+                variant(LyricVariantKind::Translation, "a"),
+                variant(LyricVariantKind::Romanization, "b"),
+            ],
+        )
+        .await
+        .unwrap();
+
+        db.set_variants(
+            "t1",
+            &[
+                variant(LyricVariantKind::Translation, "c"),
+                variant(LyricVariantKind::Romanization, "  \n"),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let variants = db.get_variants("t1").await.unwrap();
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0].content, "c");
+
+        db.set_variants("t1", &[]).await.unwrap();
+        assert!(db.get_variants("t1").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resaving_lyric_keeps_variants_and_delete_removes_them() {
+        let (db, _dir) = make_db().await;
+        db.save_lyric("t1", "one".into(), LyricFormat::Plain, None, None)
+            .await
+            .unwrap();
+        db.set_variants("t1", &[variant(LyricVariantKind::Translation, "tr")])
+            .await
+            .unwrap();
+
+        let resaved = db
+            .save_lyric("t1", "two".into(), LyricFormat::Plain, None, None)
+            .await
+            .unwrap();
+        assert_eq!(resaved.variants.len(), 1);
+
+        assert!(db.delete_lyric("t1").await.unwrap());
+        assert!(db.get_variants("t1").await.unwrap().is_empty());
     }
 }

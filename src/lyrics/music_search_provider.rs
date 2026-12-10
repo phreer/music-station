@@ -1,11 +1,64 @@
-use super::LyricFormat;
+use super::{LyricFormat, LyricVariant, LyricVariantKind};
 use super::fetcher::{
     LyricsMetadata, LyricsProvider, LyricsQuery, LyricsResponse, LyricsSearchResult,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use music_search_rs::{MusicApi, NetEaseMusicApi, QQMusicApi, SearchType};
+use music_search_rs::{LyricVo, MusicApi, NetEaseMusicApi, QQMusicApi, SearchType};
 use std::time::Duration;
+
+/// Build a response from a provider's lyric payload.
+///
+/// The original lyrics become the main content; translation and romanization are
+/// attached as variants. If the original is missing, the first available companion
+/// text is promoted to the content instead.
+fn build_response(
+    source: &str,
+    url: String,
+    copyright: &str,
+    lyric_data: LyricVo,
+) -> Result<LyricsResponse> {
+    let non_empty = |text: Option<String>| text.filter(|t| !t.trim().is_empty());
+    let mut companions = [
+        (LyricVariantKind::Translation, non_empty(lyric_data.translate_lyric)),
+        (LyricVariantKind::Romanization, non_empty(lyric_data.transliteration_lyric)),
+    ];
+
+    let content = match non_empty(lyric_data.lyric) {
+        Some(content) => content,
+        None => companions
+            .iter_mut()
+            .find_map(|(_, text)| text.take())
+            .context("No lyrics content available")?,
+    };
+
+    let variants = companions
+        .into_iter()
+        .filter_map(|(kind, text)| {
+            let content = text?;
+            Some(LyricVariant {
+                kind,
+                format: LyricFormat::detect_from_content(&content),
+                content,
+            })
+        })
+        .collect();
+
+    Ok(LyricsResponse {
+        format: LyricFormat::detect_from_content(&content),
+        content,
+        language: None,
+        source: source.to_string(),
+        url: Some(url),
+        metadata: LyricsMetadata {
+            contributor: None,
+            source_updated_at: None,
+            copyright: Some(copyright.to_string()),
+            notes: None,
+        },
+        variants,
+    })
+}
 
 /// Provider for NetEase Cloud Music (网易云音乐)
 pub struct NetEaseLyricsProvider {
@@ -112,40 +165,12 @@ impl LyricsProvider for NetEaseLyricsProvider {
 
         let lyric_data = result.data.context("No lyrics data returned")?;
 
-        // Prefer original lyrics, fall back to translated or transliteration
-        let content = lyric_data
-            .lyric
-            .or(lyric_data.translate_lyric.clone())
-            .or(lyric_data.transliteration_lyric.clone())
-            .context("No lyrics content available")?;
-
-        // Detect format from content (will detect plain, lrc, or lrc_word)
-        let format = LyricFormat::detect_from_content(&content);
-
-        // Determine language based on available translations
-        let language = if lyric_data.translate_lyric.is_some() {
-            Some("zh".to_string()) // Has translation, likely Chinese
-        } else {
-            None
-        };
-
-        Ok(LyricsResponse {
-            content,
-            format,
-            language,
-            source: "netease".to_string(),
-            url: Some(format!("https://music.163.com/#/song?id={}", result_id)),
-            metadata: LyricsMetadata {
-                contributor: None,
-                source_updated_at: None,
-                copyright: Some("NetEase Cloud Music".to_string()),
-                notes: if lyric_data.translate_lyric.is_some() {
-                    Some("Has translated lyrics available".to_string())
-                } else {
-                    None
-                },
-            },
-        })
+        build_response(
+            "netease",
+            format!("https://music.163.com/#/song?id={}", result_id),
+            "NetEase Cloud Music",
+            lyric_data,
+        )
     }
 }
 
@@ -253,39 +278,69 @@ impl LyricsProvider for QQMusicLyricsProvider {
 
         let lyric_data = result.data.context("No lyrics data returned")?;
 
-        // Prefer original lyrics, fall back to translated or transliteration
-        let content = lyric_data
-            .lyric
-            .or(lyric_data.translate_lyric.clone())
-            .or(lyric_data.transliteration_lyric.clone())
-            .context("No lyrics content available")?;
+        build_response(
+            "qqmusic",
+            format!("https://y.qq.com/n/ryqq/songDetail/{}", result_id),
+            "QQ Music",
+            lyric_data,
+        )
+    }
+}
 
-        // Detect format from content (will detect plain, lrc, or lrc_word)
-        let format = LyricFormat::detect_from_content(&content);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use music_search_rs::SearchSource;
 
-        // Determine language based on available translations
-        let language = if lyric_data.translate_lyric.is_some() {
-            Some("zh".to_string()) // Has translation, likely Chinese
-        } else {
-            None
-        };
+    fn lyric_vo(lyric: Option<&str>, trans: Option<&str>, roma: Option<&str>) -> LyricVo {
+        LyricVo {
+            search_source: SearchSource::QQMusic,
+            lyric: lyric.map(String::from),
+            translate_lyric: trans.map(String::from),
+            transliteration_lyric: roma.map(String::from),
+        }
+    }
 
-        Ok(LyricsResponse {
-            content,
-            format,
-            language,
-            source: "qqmusic".to_string(),
-            url: Some(format!("https://y.qq.com/n/ryqq/songDetail/{}", result_id)),
-            metadata: LyricsMetadata {
-                contributor: None,
-                source_updated_at: None,
-                copyright: Some("QQ Music".to_string()),
-                notes: if lyric_data.translate_lyric.is_some() {
-                    Some("Has translated lyrics available".to_string())
-                } else {
-                    None
-                },
-            },
-        })
+    #[test]
+    fn original_with_companions_become_variants() {
+        let response = build_response(
+            "qqmusic",
+            "u".into(),
+            "c",
+            lyric_vo(
+                Some("[0,500]a(0,500)"),
+                Some("[00:00.00]translated"),
+                Some("[0,500]a (0,250)b (250,250)"),
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(response.content, "[0,500]a(0,500)");
+        assert_eq!(response.format, LyricFormat::LrcWord);
+        assert_eq!(response.variants.len(), 2);
+        assert_eq!(response.variants[0].kind, LyricVariantKind::Translation);
+        assert_eq!(response.variants[0].format, LyricFormat::Lrc);
+        assert_eq!(response.variants[1].kind, LyricVariantKind::Romanization);
+        assert_eq!(response.variants[1].format, LyricFormat::LrcWord);
+    }
+
+    #[test]
+    fn missing_original_promotes_companion_without_duplicating_it() {
+        let response = build_response(
+            "netease",
+            "u".into(),
+            "c",
+            lyric_vo(Some("  "), Some("[00:00.00]translated"), Some("[00:00.00]roma")),
+        )
+        .unwrap();
+
+        assert_eq!(response.content, "[00:00.00]translated");
+        assert_eq!(response.variants.len(), 1);
+        assert_eq!(response.variants[0].kind, LyricVariantKind::Romanization);
+    }
+
+    #[test]
+    fn no_text_at_all_is_an_error() {
+        assert!(build_response("qqmusic", "u".into(), "c", lyric_vo(None, Some(""), None)).is_err());
     }
 }

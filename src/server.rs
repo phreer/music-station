@@ -758,7 +758,7 @@ async fn upload_lyrics(
     };
 
     // Save lyrics
-    let lyric = state
+    let mut lyric = state
         .lyrics_db
         .save_lyric(&id, upload.content, format, upload.language, upload.source)
         .await
@@ -766,6 +766,19 @@ async fn upload_lyrics(
             tracing::error!("Error saving lyrics for track {}: {}", id, e);
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
+
+    if let Some(variants) = upload.variants {
+        let saved = async {
+            state.lyrics_db.set_variants(&id, &variants).await?;
+            state.lyrics_db.get_variants(&id).await
+        }
+        .await
+        .map_err(|e| {
+            tracing::error!("Error saving lyric variants for track {}: {}", id, e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        lyric.variants = saved;
+    }
 
     // Update track's has_lyrics flag
     state.library.update_track_lyrics_status(&id, true).await;
